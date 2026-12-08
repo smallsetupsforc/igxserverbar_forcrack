@@ -1,8 +1,8 @@
 {
   "name": "igxserverbar-forcrack",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
-  "description": "Lightweight selectable IGX score bar for Crack",
+  "description": "Lightweight IGX score bar with per-site model choices",
   "license": "MIT",
   "scripts": {
     "build:meta": "node scripts/build-meta.cjs",

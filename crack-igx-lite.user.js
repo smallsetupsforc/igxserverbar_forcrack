@@ -1,13 +1,18 @@
 // ==UserScript==
 // @name         크랙 IGX 점수 바 Lite
 // @namespace    local.crack-igx-lite
-// @version      1.1.0
-// @description  선택한 IGX 모델 점수만 표시하는 얇은 모바일 바. 5분 갱신, 외부 라이브러리·DOM 감시 없음.
+// @version      1.2.0
+// @description  크랙·케이브덕·티팟·플레이툰·로판에서 IGX 모델 점수를 표시합니다. 사이트별 모델 선택, 5분 갱신.
 // @homepageURL  https://github.com/smallsetupsforc/igxserverbar_forcrack
 // @supportURL   https://github.com/smallsetupsforc/igxserverbar_forcrack/issues
 // @updateURL    https://raw.githubusercontent.com/smallsetupsforc/igxserverbar_forcrack/main/crack-igx-lite.meta.js
 // @downloadURL  https://raw.githubusercontent.com/smallsetupsforc/igxserverbar_forcrack/main/crack-igx-lite.user.js
 // @match        https://crack.wrtn.ai/*
+// @match        https://caveduck.io/*
+// @match        https://teapotchat.com/*
+// @match        https://plaitoon.com/*
+// @match        https://www.plaitoon.com/*
+// @match        https://rofan.ai/*
 // @run-at       document-idle
 // @noframes
 // @grant        GM_xmlhttpRequest
@@ -23,9 +28,29 @@
   'use strict';
 
   // 확인: 2026-12-02 KST / https://rs.igx.kr/openapi.json
-  // 채팅 내부 DOM은 로그인 상태에서 검증하지 못했으므로 건드리지 않습니다.
-  // 화면 상단에서의 간격(px). 상단 버튼과 겹치면 이 값만 변경하세요.
-  const TOP_OFFSET = 48;
+  // offset은 각 채팅 화면에서 확인한 상단 헤더 높이(px)를 기준으로 합니다.
+  const sites = {
+    'https://crack.wrtn.ai': {
+      id: 'crack', offset: 48,
+      route: /^\/(?:characters\/[^/]+\/chats(?:\/[^/]+)?|stories\/[^/]+\/episodes(?:\/[^/]+)?)\/?$/
+    },
+    'https://caveduck.io': {
+      id: 'caveduck', offset: 56, route: /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?talk\/[\w-]+\/?$/i
+    },
+    'https://teapotchat.com': {
+      id: 'teapotchat', offset: 49, route: /^\/chat\/(?:new\/[\w-]+|[a-f0-9-]{36})\/?$/i
+    },
+    'https://www.plaitoon.com': {
+      id: 'plaitoon', offset: 60, route: /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?rooms\/[\w-]+\/?$/i
+    },
+    'https://rofan.ai': {
+      id: 'rofan', offset: 64, route: /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?chat\/[\w-]+\/?$/i
+    }
+  };
+  // 플레이툰은 두 주소에서 같은 선택을 사용합니다.
+  sites['https://plaitoon.com'] = sites['https://www.plaitoon.com'];
+  const site = sites[location.origin];
+  if (!site) return;
   const PERIOD = 5 * 60 * 1000;
   const CATALOG_TTL = 5 * 60 * 1000;
   const MIN_GAP = 60 * 1000;
@@ -34,7 +59,7 @@
   // 공식 API의 HTTP 307 이동 목적지를 재확인했습니다 (2026-12-02).
   const RESPONSE_ORIGINS = new Set(['https://rs.igx.kr', 'https://igx-radiosonde-api-striker.b-cdn.net']);
   const HOST_ID = 'crack-igx-lite-v1';
-  const KEY = 'crack-igx-lite.selection.v1';
+  const KEY = site.id === 'crack' ? 'crack-igx-lite.selection.v1' : `crack-igx-lite.selection.${site.id}.v1`;
   // /models 응답을 그대로 기록한 장애 시 대체 목록. 점수는 항상 API에서만 가져옵니다.
   const MODEL_SNAPSHOT = [
     'claude-fable-5.1', 'claude-fable-5', 'claude-opus-5.5', 'claude-opus-5',
@@ -47,13 +72,13 @@
     'deepseek-v4.1-flash', 'deepseek-v4-pro'
   ];
   // 새 설치의 기본 선택. 기존 선택은 KEY를 유지하여 그대로 불러옵니다.
-  // IGX 모델 ID이며 크랙 대화모드와의 대응을 추정하지 않습니다.
+  // 새 사이트도 이 기본 선택에서 시작하며 선택을 따로 저장합니다.
   const DEFAULTS = ['claude-fable-5.1', 'claude-fable-5', 'claude-opus-5.5',
     'claude-opus-5', 'claude-sonnet-5.5', 'claude-sonnet-5',
     'gemini-4-hydrogen', 'gemini-4-argon', 'gemini-3.1-pro-preview', 'gemini-2.5-pro'];
   const validID = value => typeof value === 'string' && /^[a-zA-Z0-9.-]{1,100}$/.test(value);
   const uniqueIDs = values => [...new Set(values.filter(validID))].slice(0, 100);
-  const isChat = () => /^\/(?:characters\/[^/]+\/chats(?:\/[^/]+)?|stories\/[^/]+\/episodes(?:\/[^/]+)?)\/?$/.test(location.pathname);
+  const isChat = () => site.route.test(location.pathname);
   const shortName = id => id.replace(/^claude-/, '').replace(/-preview$/, '').replace(/-/g, ' ');
   if (document.getElementById(HOST_ID)) return;
 
@@ -72,7 +97,7 @@
 
   const host = document.createElement('div');
   host.id = HOST_ID;
-  host.style.cssText = `all:initial!important;position:fixed!important;left:0!important;right:0!important;top:calc(env(safe-area-inset-top,0px) + ${TOP_OFFSET}px)!important;z-index:1000!important;display:none!important;pointer-events:none!important;`;
+  host.style.cssText = `all:initial!important;position:fixed!important;left:0!important;right:0!important;top:calc(env(safe-area-inset-top,0px) + ${site.offset}px)!important;z-index:1000!important;display:none!important;pointer-events:none!important;`;
   const shadow = host.attachShadow({ mode: 'open' });
   const style = document.createElement('style');
   style.textContent = `
@@ -351,7 +376,7 @@
         fragment.append(label);
       }
       list.replaceChildren(fragment);
-      notice.textContent = catalogWarning || lastError || '선택한 모델만 조회합니다. 크랙 대화모드와의 매핑은 제공하지 않습니다.';
+      notice.textContent = catalogWarning || lastError || '이 사이트에서 볼 모델을 선택하세요.';
       apply.disabled = false;
     } catch (error) {
       if (token === editorGeneration) notice.textContent = error.message + ' · 닫은 뒤 다시 열어주세요.';

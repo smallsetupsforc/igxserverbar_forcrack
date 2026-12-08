@@ -13,7 +13,7 @@ const rawRoot = 'https://raw.githubusercontent.com/smallsetupsforc/igxserverbar_
 
 (async () => {
   assert.equal(meta.trim(), code.match(/^\/\/ ==UserScript==[\s\S]*?^\/\/ ==\/UserScript==/m)[0]);
-  assert.ok(meta.includes('@version      1.1.0'));
+  assert.ok(meta.includes('@version      1.2.0'));
   assert.ok(meta.includes('@updateURL    ' + rawRoot + 'crack-igx-lite.meta.js'));
   assert.ok(meta.includes('@downloadURL  ' + rawRoot + 'crack-igx-lite.user.js'));
   const snapshot = vm.runInNewContext(code.match(/const MODEL_SNAPSHOT = (\[[\s\S]*?\]);/)[1]);
@@ -26,13 +26,16 @@ const rawRoot = 'https://raw.githubusercontent.com/smallsetupsforc/igxserverbar_
   async function harness(options = {}) {
     const page = await browser.newPage({viewport:{width:320,height:640},isMobile:true,hasTouch:true});
     const errors=[]; page.on('pageerror', error => errors.push(String(error)));
-    await page.route('https://crack.wrtn.ai/**', route => route.fulfill({contentType:'text/html; charset=utf-8',body:'<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><body><textarea>KEEP INPUT</textarea><div id="existing-extension">KEEP EXTENSION</div></body>'}));
-    await page.goto('https://crack.wrtn.ai/stories/test/episodes/testchat');
+    const url = new URL(options.url ?? 'https://crack.wrtn.ai/stories/test/episodes/testchat');
+    await page.route(`${url.origin}/**`, route => route.fulfill({contentType:'text/html; charset=utf-8',body:'<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><body><textarea>KEEP INPUT</textarea><div id="existing-extension">KEEP EXTENSION</div></body>'}));
+    await page.goto(url.href);
     await page.clock.install({time:T0}); await page.clock.pauseAt(T0+60000);
     await page.evaluate(({models,options,CDN}) => {
       window.catalogModels=models.slice();window.calls=[];window.saved=options.selected ?? null;
       window.catalogFailure=options.catalogFailure ?? 0;window.mode=options.mode || 'direct';window.aborted=0;
-      window.GM_getValue=()=>saved;window.GM_setValue=(_,value)=>{saved=value;};
+      window.storage={...options.storage};
+      window.GM_getValue=(key,fallback)=>Object.hasOwn(storage,key)?storage[key]:(options.selected??fallback);
+      window.GM_setValue=(key,value)=>{storage[key]=value;saved=value;};
       const payload = url => url.endsWith('/models') ? {success:true,data:catalogModels} : {success:true,data:Object.fromEntries(new URL(url).searchParams.get('models').split(',').map(id=>[id,{score:80,measuredAt:Date.now(),status:'OPERATIONAL'}]))};
       window.fetch=async(url,opts)=>{
         calls.push({url,transport:'fetch',credentials:opts.credentials,referrerPolicy:opts.referrerPolicy,at:Date.now()});
@@ -57,7 +60,58 @@ const rawRoot = 'https://raw.githubusercontent.com/smallsetupsforc/igxserverbar_
     return {page,host,errors,advance:async ms=>{await page.clock.runFor(ms);await page.evaluate(()=>Promise.resolve());}};
   }
   try {
-    let h=await harness({selected:['claude-opus-5']});
+    // Fixture URLs use fictional IDs. Storage is carried across pages as Tampermonkey does.
+    const legacyKey = 'crack-igx-lite.selection.v1';
+    const storage = {[legacyKey]: ['claude-opus-5']};
+    const cases = [
+      ['https://caveduck.io', '/ko/recent-chats', '/ko/talk/example-chat', 56, 'caveduck', 'gemini-4-hydrogen'],
+      ['https://teapotchat.com', '/', '/chat/12345678-1234-4123-8123-123456789012', 49, 'teapotchat', 'gemini-4-argon'],
+      ['https://www.plaitoon.com', '/ko/rooms', '/ko/rooms/example-room', 60, 'plaitoon', 'gpt-6-sol'],
+      ['https://rofan.ai', '/chat-list', '/chat/example-chat', 64, 'rofan', 'deepseek-v4-pro']
+    ];
+    for (const [origin, listPath, chatPath, offset, id, model] of cases) {
+      assert.ok(meta.includes(`@match        ${origin}/*`));
+      const h = await harness({url: origin + listPath, storage});
+      assert.equal(await h.host.isVisible(), false);
+      assert.equal(await h.page.evaluate(() => calls.length), 0);
+      await h.page.evaluate(path => go(path), chatPath + '?fixture=1');
+      await h.advance(10);
+      assert.equal(await h.host.isVisible(), true);
+      assert.equal(await h.host.evaluate(el => el.getBoundingClientRect().top), offset);
+      assert.equal(await h.page.evaluate(() => calls.length), 1);
+      await h.host.getByRole('button',{name:'표시할 모델 선택'}).click();
+      await h.host.locator('input').first().waitFor();
+      await h.host.locator('input:checked').evaluateAll(nodes => nodes.forEach(n => { n.checked = false; }));
+      await h.host.locator(`input[value="${model}"]`).check();
+      await h.host.getByRole('button',{name:'저장',exact:true}).click();
+      Object.assign(storage, await h.page.evaluate(() => window.storage));
+      assert.deepEqual(storage[`crack-igx-lite.selection.${id}.v1`], [model]);
+      assert.deepEqual(storage[legacyKey], ['claude-opus-5']);
+      await h.page.evaluate(path => go(path), listPath);
+      await h.advance(300010);
+      assert.equal(await h.host.isVisible(), false);
+      assert.equal(await h.page.evaluate(() => calls.length), 2);
+      assert.deepEqual(h.errors, []);
+      await h.page.close();
+    }
+    for (const [origin, , chatPath, , , model] of cases) {
+      const h = await harness({url: origin + chatPath, storage});
+      assert.equal(await h.page.evaluate(() => new URL(calls[0].url).searchParams.get('models')), model);
+      await h.page.close();
+    }
+    const alias = await harness({url:'https://plaitoon.com/ko/rooms/example-room',storage});
+    assert.equal(await alias.page.evaluate(() => new URL(calls[0].url).searchParams.get('models')), 'gpt-6-sol');
+    await alias.page.close();
+    const teapotNew = await harness({url:'https://teapotchat.com/chat/new/example-character',storage});
+    assert.equal(await teapotNew.host.isVisible(), true);
+    await teapotNew.page.close();
+    const outside = await harness({url:'https://example.com/chat/example-chat',storage});
+    assert.equal(await outside.host.count(), 0);
+    assert.equal(await outside.page.evaluate(() => calls.length), 0);
+    await outside.page.close();
+    console.log('PASS four new chat routes, list navigation, distinct stored choices, and Playtoon aliases');
+
+    let h=await harness({storage});
     await h.host.locator('.item b').filter({hasText:'80'}).waitFor();
     assert.equal(await h.host.locator('.item').count(),1);
     assert.equal(await h.page.locator('textarea').inputValue(),'KEEP INPUT');
