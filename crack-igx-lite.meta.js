@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         크랙 IGX 점수 바 Lite
 // @namespace    local.crack-igx-lite
-// @version      1.2.0
+// @version      1.3.0
 // @description  크랙·케이브덕·티팟·플레이툰·로판에서 IGX 모델 점수를 표시합니다. 사이트별 모델 선택, 5분 갱신.
 // @homepageURL  https://github.com/smallsetupsforc/igxserverbar_forcrack
 // @supportURL   https://github.com/smallsetupsforc/igxserverbar_forcrack/issues

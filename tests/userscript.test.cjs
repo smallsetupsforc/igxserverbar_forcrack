@@ -11,9 +11,41 @@ const T0 = Date.parse('2026-12-02T08:00:00Z');
 const CDN = 'https://igx-radiosonde-api-striker.b-cdn.net';
 const rawRoot = 'https://raw.githubusercontent.com/smallsetupsforc/igxserverbar_forcrack/main/';
 
+// Simplified layouts use only the structural anchors read from the five live sites.
+function fixtureLayout(hostname) {
+  const header = '<header id="fixture-header">Chat controls</header>';
+  const messages = '<div id="fixture-messages"><p>Example message</p></div>';
+  const footer = '<footer><textarea>KEEP INPUT</textarea><div id="existing-extension">KEEP EXTENSION</div></footer>';
+  switch (hostname) {
+    case 'caveduck.io':
+      return '<main><div class="fixture-column">' + header + '<div class="fixture-column" data-panel-group-id="main-vertical-group">' + messages + footer + '</div></div></main>';
+    case 'teapotchat.com':
+      return '<div class="fixture-column">' + header.replace('<header ', '<header class="fixed" ') + '<div class="flex flex-col fixture-column">' + messages + footer + '</div></div>';
+    case 'plaitoon.com':
+    case 'www.plaitoon.com':
+      return '<main class="fixture-column" data-testid="chat-layout-root"><div style="display:contents">' + header + '</div>' + messages + footer + '</main>';
+    case 'rofan.ai':
+      return '<div id="__next"><div class="fixture-column">' + header + '<main class="fixture-column">' + messages + footer + '</main></div></div>';
+    default:
+      return '<div class="flex flex-col fixture-column">' + header + '<main class="flex-1 overflow-hidden fixture-column">' + messages + footer + '</main></div>';
+  }
+}
+const fixtureCSS = `
+  html,body{margin:0}
+  #fixture-root{height:100vh}
+  #fixture-root > main,#fixture-root > #__next{height:100%}
+  .fixture-column{display:flex;flex-direction:column;min-height:0;flex:1}
+  #fixture-root > .fixture-column,#fixture-root > main > .fixture-column,#__next > .fixture-column{height:100%}
+  #fixture-header{height:48px;flex:none;background:#ddd}
+  #fixture-header.fixed{position:fixed;inset:0 0 auto}
+  #fixture-header.fixed + .flex-col{padding-top:48px}
+  #fixture-messages{overflow:auto;min-height:0;flex:1}
+  footer{flex:none}
+`;
+
 (async () => {
   assert.equal(meta.trim(), code.match(/^\/\/ ==UserScript==[\s\S]*?^\/\/ ==\/UserScript==/m)[0]);
-  assert.ok(meta.includes('@version      1.2.0'));
+  assert.ok(meta.includes('@version      1.3.0'));
   assert.ok(meta.includes('@updateURL    ' + rawRoot + 'crack-igx-lite.meta.js'));
   assert.ok(meta.includes('@downloadURL  ' + rawRoot + 'crack-igx-lite.user.js'));
   const snapshot = vm.runInNewContext(code.match(/const MODEL_SNAPSHOT = (\[[\s\S]*?\]);/)[1]);
@@ -24,10 +56,12 @@ const rawRoot = 'https://raw.githubusercontent.com/smallsetupsforc/igxserverbar_
 
   const browser = await chromium.launch({headless:true, ...(process.env.CHROME_PATH ? {executablePath:process.env.CHROME_PATH} : {})});
   async function harness(options = {}) {
-    const page = await browser.newPage({viewport:{width:320,height:640},isMobile:true,hasTouch:true});
+    const page = await browser.newPage({viewport:{width:options.width ?? 320,height:640},isMobile:true,hasTouch:true});
     const errors=[]; page.on('pageerror', error => errors.push(String(error)));
     const url = new URL(options.url ?? 'https://crack.wrtn.ai/stories/test/episodes/testchat');
-    await page.route(`${url.origin}/**`, route => route.fulfill({contentType:'text/html; charset=utf-8',body:'<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><body><textarea>KEEP INPUT</textarea><div id="existing-extension">KEEP EXTENSION</div></body>'}));
+    const markup = options.delayLayout ? '' : fixtureLayout(url.hostname);
+    const html = `<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><style>${fixtureCSS}</style><body><div id="fixture-root">${markup}</div></body>`;
+    await page.route(`${url.origin}/**`, route => route.fulfill({contentType:'text/html; charset=utf-8',body:html}));
     await page.goto(url.href);
     await page.clock.install({time:T0}); await page.clock.pauseAt(T0+60000);
     await page.evaluate(({models,options,CDN}) => {
@@ -59,17 +93,39 @@ const rawRoot = 'https://raw.githubusercontent.com/smallsetupsforc/igxserverbar_
     const host=page.locator('#crack-igx-lite-v1');
     return {page,host,errors,advance:async ms=>{await page.clock.runFor(ms);await page.evaluate(()=>Promise.resolve());}};
   }
+  async function assertInFlow(h, {expanded = false} = {}) {
+    const geometry = await h.host.evaluate(el => {
+      const header = document.getElementById('fixture-header');
+      const rect = el.getBoundingClientRect();
+      return {
+        position:getComputedStyle(el).position,
+        y:rect.top, height:rect.height, headerTop:header.getBoundingClientRect().top,
+        headerBottom:header.getBoundingClientRect().bottom,
+        messagesTop:document.getElementById('fixture-messages').getBoundingClientRect().top,
+        footerBottom:document.querySelector('footer').getBoundingClientRect().bottom,
+        viewportHeight:innerHeight, viewportWidth:innerWidth, documentWidth:document.documentElement.scrollWidth
+      };
+    });
+    assert.equal(geometry.position, 'static');
+    assert.equal(geometry.y, 0);
+    if (expanded) assert.ok(geometry.height > 26);
+    else assert.equal(geometry.height, 26);
+    assert.equal(geometry.headerTop, geometry.height);
+    assert.equal(geometry.messagesTop, geometry.headerBottom);
+    assert.ok(geometry.footerBottom <= geometry.viewportHeight);
+    assert.equal(geometry.documentWidth, geometry.viewportWidth);
+  }
   try {
     // Fixture URLs use fictional IDs. Storage is carried across pages as Tampermonkey does.
     const legacyKey = 'crack-igx-lite.selection.v1';
     const storage = {[legacyKey]: ['claude-opus-5']};
     const cases = [
-      ['https://caveduck.io', '/ko/recent-chats', '/ko/talk/example-chat', 56, 'caveduck', 'gemini-4-hydrogen'],
-      ['https://teapotchat.com', '/', '/chat/12345678-1234-4123-8123-123456789012', 49, 'teapotchat', 'gemini-4-argon'],
-      ['https://www.plaitoon.com', '/ko/rooms', '/ko/rooms/example-room', 60, 'plaitoon', 'gpt-6-sol'],
-      ['https://rofan.ai', '/chat-list', '/chat/example-chat', 64, 'rofan', 'deepseek-v4-pro']
+      ['https://caveduck.io', '/ko/recent-chats', '/ko/talk/example-chat', 'caveduck', 'gemini-4-hydrogen'],
+      ['https://teapotchat.com', '/', '/chat/12345678-1234-4123-8123-123456789012', 'teapotchat', 'gemini-4-argon'],
+      ['https://www.plaitoon.com', '/ko/rooms', '/ko/rooms/example-room', 'plaitoon', 'gpt-6-sol'],
+      ['https://rofan.ai', '/chat-list', '/chat/example-chat', 'rofan', 'deepseek-v4-pro']
     ];
-    for (const [origin, listPath, chatPath, offset, id, model] of cases) {
+    for (const [origin, listPath, chatPath, id, model] of cases) {
       assert.ok(meta.includes(`@match        ${origin}/*`));
       const h = await harness({url: origin + listPath, storage});
       assert.equal(await h.host.isVisible(), false);
@@ -77,10 +133,11 @@ const rawRoot = 'https://raw.githubusercontent.com/smallsetupsforc/igxserverbar_
       await h.page.evaluate(path => go(path), chatPath + '?fixture=1');
       await h.advance(10);
       assert.equal(await h.host.isVisible(), true);
-      assert.equal(await h.host.evaluate(el => el.getBoundingClientRect().top), offset);
+      await assertInFlow(h);
       assert.equal(await h.page.evaluate(() => calls.length), 1);
       await h.host.getByRole('button',{name:'표시할 모델 선택'}).click();
       await h.host.locator('input').first().waitFor();
+      await assertInFlow(h, {expanded:true});
       await h.host.locator('input:checked').evaluateAll(nodes => nodes.forEach(n => { n.checked = false; }));
       await h.host.locator(`input[value="${model}"]`).check();
       await h.host.getByRole('button',{name:'저장',exact:true}).click();
@@ -94,8 +151,9 @@ const rawRoot = 'https://raw.githubusercontent.com/smallsetupsforc/igxserverbar_
       assert.deepEqual(h.errors, []);
       await h.page.close();
     }
-    for (const [origin, , chatPath, , , model] of cases) {
-      const h = await harness({url: origin + chatPath, storage});
+    for (const [origin, , chatPath, , model] of cases) {
+      const h = await harness({url: origin + chatPath, storage, width:1440});
+      await assertInFlow(h);
       assert.equal(await h.page.evaluate(() => new URL(calls[0].url).searchParams.get('models')), model);
       await h.page.close();
     }
@@ -109,9 +167,23 @@ const rawRoot = 'https://raw.githubusercontent.com/smallsetupsforc/igxserverbar_
     assert.equal(await outside.host.count(), 0);
     assert.equal(await outside.page.evaluate(() => calls.length), 0);
     await outside.page.close();
-    console.log('PASS four new chat routes, list navigation, distinct stored choices, and Playtoon aliases');
+    const late = await harness({url:'https://rofan.ai/chat/example-chat',storage,delayLayout:true});
+    assert.equal(await late.host.count(),0);
+    assert.equal(await late.page.evaluate(() => calls.length),0);
+    await late.page.locator('#fixture-root').evaluate((el,html) => {el.innerHTML=html;},fixtureLayout('rofan.ai'));
+    await late.advance(110);
+    await assertInFlow(late);
+    await late.page.locator('#fixture-root').evaluate((el,html) => {el.innerHTML=html;},fixtureLayout('rofan.ai'));
+    await late.advance(10);
+    await assertInFlow(late);
+    assert.equal(await late.host.count(),1);
+    assert.equal(await late.page.evaluate(() => calls.length),1);
+    assert.deepEqual(late.errors,[]);
+    await late.page.close();
+    console.log('PASS in-flow top row, expanded settings, five chat layouts, delayed mount and remount, and distinct saved choices');
 
     let h=await harness({storage});
+    await assertInFlow(h);
     await h.host.locator('.item b').filter({hasText:'80'}).waitFor();
     assert.equal(await h.host.locator('.item').count(),1);
     assert.equal(await h.page.locator('textarea').inputValue(),'KEEP INPUT');

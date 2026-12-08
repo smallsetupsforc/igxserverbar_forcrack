@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         크랙 IGX 점수 바 Lite
 // @namespace    local.crack-igx-lite
-// @version      1.2.0
+// @version      1.3.0
 // @description  크랙·케이브덕·티팟·플레이툰·로판에서 IGX 모델 점수를 표시합니다. 사이트별 모델 선택, 5분 갱신.
 // @homepageURL  https://github.com/smallsetupsforc/igxserverbar_forcrack
 // @supportURL   https://github.com/smallsetupsforc/igxserverbar_forcrack/issues
@@ -28,23 +28,27 @@
   'use strict';
 
   // 확인: 2026-12-02 KST / https://rs.igx.kr/openapi.json
-  // offset은 각 채팅 화면에서 확인한 상단 헤더 높이(px)를 기준으로 합니다.
+  // 채팅 레이아웃의 맨 앞 또는 헤더 앞에 삽입합니다.
   const sites = {
     'https://crack.wrtn.ai': {
-      id: 'crack', offset: 48,
+      id: 'crack', slot: '.flex.flex-col:has(> main.flex-1.overflow-hidden)', prepend: true,
       route: /^\/(?:characters\/[^/]+\/chats(?:\/[^/]+)?|stories\/[^/]+\/episodes(?:\/[^/]+)?)\/?$/
     },
     'https://caveduck.io': {
-      id: 'caveduck', offset: 56, route: /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?talk\/[\w-]+\/?$/i
+      id: 'caveduck', slot: 'main header:has(+ [data-panel-group-id="main-vertical-group"])',
+      route: /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?talk\/[\w-]+\/?$/i
     },
     'https://teapotchat.com': {
-      id: 'teapotchat', offset: 49, route: /^\/chat\/(?:new\/[\w-]+|[a-f0-9-]{36})\/?$/i
+      id: 'teapotchat', slot: 'header.fixed:has(+ div.flex.flex-col)',
+      route: /^\/chat\/(?:new\/[\w-]+|[a-f0-9-]{36})\/?$/i
     },
     'https://www.plaitoon.com': {
-      id: 'plaitoon', offset: 60, route: /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?rooms\/[\w-]+\/?$/i
+      id: 'plaitoon', slot: 'main[data-testid="chat-layout-root"]', prepend: true,
+      route: /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?rooms\/[\w-]+\/?$/i
     },
     'https://rofan.ai': {
-      id: 'rofan', offset: 64, route: /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?chat\/[\w-]+\/?$/i
+      id: 'rofan', slot: '#__next header:has(+ main)',
+      route: /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?chat\/[\w-]+\/?$/i
     }
   };
   // 플레이툰은 두 주소에서 같은 선택을 사용합니다.
@@ -94,10 +98,12 @@
   let active = false, generation = 0, editorGeneration = 0;
   let preferredTransport = 'fetch';
   const pendingRequests = new Set();
+  const mountDelays = [100, 250, 500, 1000, 2000, 4000];
+  let mountTimer, mountObserver;
 
   const host = document.createElement('div');
   host.id = HOST_ID;
-  host.style.cssText = `all:initial!important;position:fixed!important;left:0!important;right:0!important;top:calc(env(safe-area-inset-top,0px) + ${site.offset}px)!important;z-index:1000!important;display:none!important;pointer-events:none!important;`;
+  host.style.cssText = 'all:initial!important;display:block!important;flex:none!important;align-self:stretch!important;min-width:0!important;';
   const shadow = host.attachShadow({ mode: 'open' });
   const style = document.createElement('style');
   style.textContent = `
@@ -115,7 +121,7 @@
     button{font:inherit;cursor:pointer;border:1px solid #515c70;border-radius:4px;background:#252d3c;color:#fff;padding:7px 10px;min-height:36px}
     button:disabled{opacity:.6;cursor:default}
     .settings{height:24px;min-height:24px;min-width:30px;padding:0 5px;flex:none;font-size:14px}
-    .panel{position:absolute;top:29px;right:4px;width:350px;max-width:calc(100vw - 8px);max-height:65vh;display:flex;flex-direction:column;border:1px solid #515c70;border-radius:6px;padding:10px;font-size:13px;box-shadow:0 3px 10px #0006}
+    .panel{max-height:40vh;max-height:min(40dvh,340px);display:flex;flex-direction:column;border-bottom:1px solid #515c70;padding:10px;font-size:13px}
     [hidden]{display:none!important}
     h2{font-size:14px;margin:0 0 5px}
     p{margin:0 0 8px;color:#c1c7d0}
@@ -159,7 +165,52 @@
   panel.append(notice, list, actions);
   bar.append(state, scores, settings);
   shadow.append(style, bar, panel);
-  document.body.append(host);
+
+  // 티팟은 평소 고정 헤더의 높이를 본문 패딩으로 예약합니다. 바가 있는
+  // 레이아웃에서는 헤더가 직접 높이를 차지하므로 그 패딩을 해제합니다.
+  const teapotStyle = site.id === 'teapotchat' ? document.createElement('style') : null;
+  if (teapotStyle) {
+    host.style.setProperty('padding-top', 'env(safe-area-inset-top, 0px)', 'important');
+    teapotStyle.textContent = `
+      #${HOST_ID} + header.fixed {position:relative!important;inset:auto!important;flex:none!important}
+      #${HOST_ID} + header.fixed + div.flex.flex-col {padding-top:0!important;transition-property:none!important}
+    `;
+  }
+
+  function stopMountWatch() {
+    clearTimeout(mountTimer);
+    mountObserver?.disconnect();
+  }
+
+  function mount(attempt = 0) {
+    stopMountWatch();
+    if (!active || document.hidden) return;
+
+    const slot = document.querySelector(site.slot);
+    if (!slot) {
+      host.remove();
+      if (attempt < mountDelays.length) {
+        mountTimer = setTimeout(() => mount(attempt + 1), mountDelays[attempt]);
+      }
+      return;
+    }
+
+    if (teapotStyle && !teapotStyle.isConnected) document.head.append(teapotStyle);
+    const isPlaced = () => site.prepend ? slot.firstElementChild === host : host.nextElementSibling === slot;
+    if (!isPlaced()) {
+      if (site.prepend) slot.prepend(host);
+      else slot.before(host);
+    }
+
+    // 상위 레이아웃이 교체될 때만 다시 붙입니다. 채팅 본문은 감시하지 않습니다.
+    mountObserver = new MutationObserver(() => {
+      if (!host.isConnected || !isPlaced()) mount();
+    });
+    for (let node = host.parentElement; node && node !== document.documentElement; node = node.parentElement) {
+      mountObserver.observe(node, {childList:true});
+    }
+    schedule();
+  }
 
   function render() {
     const now = Date.now();
@@ -291,13 +342,13 @@
   function schedule() {
     clearTimeout(timer);
     timer = 0;
-    if (!active || document.hidden || !selected.length || inFlight) return;
+    if (!active || !host.isConnected || document.hidden || !selected.length || inFlight) return;
     timer = setTimeout(refresh, Math.min(2147483647, Math.max(0, dueAt - Date.now())));
   }
 
   async function refresh() {
     timer = 0;
-    if (!active || document.hidden || inFlight || !selected.length) return;
+    if (!active || !host.isConnected || document.hidden || inFlight || !selected.length) return;
     if (Date.now() < dueAt) { schedule(); return; }
     const token = generation;
     const ids = selected.slice();
@@ -311,7 +362,7 @@
       // 공식 JS 클라이언트의 최대 20개/요청 제한을 따릅니다.
       // 기본 10개는 1회. 21개 이상 선택한 경우에만 순차 분할합니다.
       for (let i = 0; i < ids.length; i += 20) {
-        if (token !== generation || !active || document.hidden) return;
+        if (token !== generation || !active || !host.isConnected || document.hidden) return;
         const chunk = ids.slice(i, i + 20);
         const data = await request('/simple/bulk?models=' + chunk.map(encodeURIComponent).join(','));
         if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('묶음 응답 형식 변경');
@@ -410,8 +461,14 @@
       for (const stop of pendingRequests) stop();
       if (!active) closeEditor(false);
     }
-    host.style.setProperty('display', active ? 'block' : 'none', 'important');
-    render(); schedule();
+    if (!active) {
+      stopMountWatch();
+      host.remove();
+      teapotStyle?.remove();
+      return;
+    }
+    render();
+    mount();
   }
   // Tampermonkey의 SPA 이벤트 사용. history/fetch/XHR를 재정의하지 않습니다.
   window.addEventListener('urlchange', syncRoute);
@@ -421,6 +478,7 @@
     if (document.hidden) {
       ++generation;
       clearTimeout(timer);
+      stopMountWatch();
       closeEditor(false);
       for (const stop of pendingRequests) stop();
     } else syncRoute();
@@ -428,6 +486,7 @@
   window.addEventListener('pagehide', () => {
     ++generation;
     clearTimeout(timer);
+    stopMountWatch();
     closeEditor(false);
     for (const stop of pendingRequests) stop();
   });
